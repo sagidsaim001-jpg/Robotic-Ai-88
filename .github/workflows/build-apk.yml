@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [port/arm32-android]
+  pull_request:
+    branches: [port/arm32-android]
     paths:
       - "jarvis-studio-gui/**"
       - ".github/workflows/build-apk.yml"
