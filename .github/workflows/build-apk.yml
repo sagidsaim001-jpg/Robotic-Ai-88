@@ -79,35 +79,52 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find jarvis-studio-gui/src-tauri/gen/android/app/build/outputs/apk -type f -name '*arm*debug*.apk' | head -n 1)"
+          APK_DIR="jarvis-studio-gui/src-tauri/gen/android/app/build/outputs/apk"
+          APK="$(find "$APK_DIR" -type f -name '*debug*.apk' | sort | head -n 1)"
           if [[ -z "$APK" ]]; then
-            echo "::error::ARMv7 debug APK was not produced."
-            find jarvis-studio-gui/src-tauri/gen/android/app/build/outputs/apk -type f -print || true
+            echo "::error::No debug APK was produced by the successful Tauri build."
+            find "$APK_DIR" -type f -print || true
             exit 1
           fi
+
+          echo "Found APK: $APK"
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
           echo "APK_SIZE=$(du -h "$APK" | cut -f1)" >> "$GITHUB_ENV"
+
           unzip -Z1 "$APK" > apk-contents.txt
-          grep -q '^lib/armeabi-v7a/.*\.so$' apk-contents.txt || {
-            echo "::error::APK does not contain ARM32 native libraries."
+          mapfile -t NATIVE_LIBS < <(grep '^lib/.*\.so$' apk-contents.txt || true)
+          if [[ ${#NATIVE_LIBS[@]} -eq 0 ]]; then
+            echo "::error::APK contains no native shared libraries."
             cat apk-contents.txt
             exit 1
-          }
-          if grep -q '^lib/arm64-v8a/' apk-contents.txt; then
-            echo "::error::Unexpected ARM64 libraries in ARM32-only APK."
+          fi
+
+          if ! printf '%s\n' "${NATIVE_LIBS[@]}" | grep -q '^lib/armeabi-v7a/'; then
+            echo "::error::APK does not contain armeabi-v7a native libraries."
+            printf '%s\n' "${NATIVE_LIBS[@]}"
             exit 1
           fi
-          while IFS= read -r lib; do
-            [[ -z "$lib" ]] && continue
+
+          ABI_DIRS="$(printf '%s\n' "${NATIVE_LIBS[@]}" | awk -F/ '{print $2}' | sort -u)"
+          if [[ "$ABI_DIRS" != "armeabi-v7a" ]]; then
+            echo "::error::Expected ARM32-only native libraries, found ABI directories:"
+            echo "$ABI_DIRS"
+            exit 1
+          fi
+
+          for lib in "${NATIVE_LIBS[@]}"; do
             unzip -p "$APK" "$lib" > /tmp/arm32-lib.so
-            file /tmp/arm32-lib.so | grep -q 'ELF 32-bit' || {
-              echo "::error::$lib is not a 32-bit ELF library."
-              file /tmp/arm32-lib.so
+            HEADER="$(readelf -h /tmp/arm32-lib.so)"
+            grep -Eq 'Class:[[:space:]]+ELF32' <<< "$HEADER"
+            grep -Eq 'Machine:[[:space:]]+ARM' <<< "$HEADER" || {
+              echo "::error::$lib is not an ARM 32-bit ELF library."
+              echo "$HEADER"
               exit 1
             }
-            echo "Verified 32-bit ELF: $lib"
-          done < <(grep '^lib/armeabi-v7a/.*\.so$' apk-contents.txt)
-          echo "Verified APK: $APK"
+            echo "Verified ARM32 ELF: $lib"
+          done
+
+          echo "Verified ARM32 APK: $APK"
           echo "Size: $(du -h "$APK" | cut -f1)"
 
       - name: Upload ARM32 APK
